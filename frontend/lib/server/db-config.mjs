@@ -2,6 +2,24 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+// Dashboards mangle a pasted certificate's line breaks: Netlify's field turns them into spaces, others
+// keep them as literal \n. Node quietly ignores a certificate that isn't laid out as PEM, and the
+// connection then fails with SELF_SIGNED_CERT_IN_CHAIN, so rebuild each certificate's lines
+function normalizePem(text) {
+  const blocks = text.replace(/\\n/g, "\n").match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g);
+  if (!blocks) throw new Error("DATABASE_CA_CERT doesn't contain a certificate");
+  return blocks
+    .map((block) => {
+      const body = block
+        .replace("-----BEGIN CERTIFICATE-----", "")
+        .replace("-----END CERTIFICATE-----", "")
+        .replace(/\s+/g, "");
+      const lines = body.match(/.{1,64}/g) ?? [];
+      return ["-----BEGIN CERTIFICATE-----", ...lines, "-----END CERTIFICATE-----"].join("\n");
+    })
+    .join("\n");
+}
+
 export function poolConfig() {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) {
@@ -17,8 +35,7 @@ export function poolConfig() {
   const setting = process.env.DATABASE_CA_CERT?.trim();
   let ca;
   if (setting?.startsWith("-----BEGIN")) {
-    // Some dashboards keep line breaks as literal \n
-    ca = setting.replace(/\\n/g, "\n");
+    ca = normalizePem(setting);
   } else {
     const certPath = path.resolve(process.cwd(), setting || "certs/aiven-ca.pem");
     try {
